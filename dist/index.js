@@ -19755,19 +19755,22 @@ var stringifyIteratively = (rootValue, replacer, spaceParam) => {
   if (isRootPrimitive || isRootNativeRawJSON) {
     return originalStringify(rootProcessed);
   }
-  const chunks = [];
-  let level = 0;
-  const stack = [
-    {
-      parent: { "": rootProcessed },
-      key: "",
-      val: rootProcessed,
-      isArray: Array.isArray(rootProcessed),
-      keys: Array.isArray(rootProcessed) ? null : Object.keys(rootProcessed),
+  const createStackNode = (parent, key, val) => {
+    const isArray = Array.isArray(val);
+    return {
+      parent,
+      key,
+      val,
+      isArray,
+      length: isArray ? val.length : 0,
+      keys: isArray ? null : Object.keys(val),
       index: 0,
       first: true
-    }
-  ];
+    };
+  };
+  const chunks = [];
+  let level = 0;
+  const stack = [createStackNode({ "": rootProcessed }, "", rootProcessed)];
   const visited = new WeakSet([rootProcessed]);
   while (stack.length > 0) {
     const node = stack[stack.length - 1];
@@ -19777,7 +19780,7 @@ var stringifyIteratively = (rootValue, replacer, spaceParam) => {
     }
     let isDone = false;
     if (node.isArray) {
-      if (node.index < node.val.length) {
+      if (node.index < node.length) {
         if (!node.first)
           chunks.push(",");
         if (space)
@@ -19797,15 +19800,7 @@ var stringifyIteratively = (rootValue, replacer, spaceParam) => {
               throw new TypeError("Converting circular structure to JSON");
             }
             visited.add(childVal);
-            stack.push({
-              parent: node.val,
-              key: String(node.index),
-              val: childVal,
-              isArray: Array.isArray(childVal),
-              keys: Array.isArray(childVal) ? null : Object.keys(childVal),
-              index: 0,
-              first: true
-            });
+            stack.push(createStackNode(node.val, String(node.index), childVal));
             node.first = false;
             node.index++;
           } else {
@@ -19842,15 +19837,7 @@ var stringifyIteratively = (rootValue, replacer, spaceParam) => {
             throw new TypeError("Converting circular structure to JSON");
           }
           visited.add(childVal);
-          stack.push({
-            parent: node.val,
-            key: k,
-            val: childVal,
-            isArray: Array.isArray(childVal),
-            keys: Array.isArray(childVal) ? null : Object.keys(childVal),
-            index: 0,
-            first: true
-          });
+          stack.push(createStackNode(node.val, k, childVal));
           node.first = false;
           break;
         } else {
@@ -19878,10 +19865,11 @@ var stringifyIteratively = (rootValue, replacer, spaceParam) => {
 var createStringifyReplacer = (replacer, mapBigInt, markNoise) => {
   const isFunctionReplacer = typeof replacer === "function";
   const propertyList = Array.isArray(replacer) ? new Set(replacer.map(String)) : null;
+  let isTopLevel = true;
   return function(key, val) {
-    const isTopLevel = key === "";
     const isPlainHolderObject = typeof this === "object" && this !== null && !Array.isArray(this);
     const isFilteredKey = !isTopLevel && propertyList !== null && isPlainHolderObject && !propertyList.has(String(key));
+    isTopLevel = false;
     if (isFilteredKey)
       return;
     if (isFunctionReplacer) {
@@ -19906,6 +19894,8 @@ var JSONStringify = (value, replacer, space) => {
       return originalStringify(value, replacer, space);
     }
     const convertedToCustomJSON = originalStringify(value, createStringifyReplacer(replacer, (val) => val.toString() + "n", true), space);
+    if (convertedToCustomJSON === undefined)
+      return;
     const processedJSON = convertedToCustomJSON.replace(bigIntsStringify, "$1$2$3");
     return processedJSON.replace(noiseStringify, "$1$2$3");
   } catch (error) {
@@ -19957,6 +19947,15 @@ var MAX_INT = Number.MAX_SAFE_INTEGER.toString();
 var MAX_DIGITS = MAX_INT.length;
 var stringsOrLargeNumbers = /"(?:[^"\\]|\\.)*"|-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?/g;
 var noiseValueWithQuotes = /^"-?\d+n+"$/;
+var jsonWhitespace = new Set([" ", "\t", "\r", `
+`]);
+var isFollowedByColon = (text, startIndex) => {
+  let index = startIndex;
+  while (jsonWhitespace.has(text[index])) {
+    index++;
+  }
+  return text[index] === ":";
+};
 var applyReviverIteratively = (parsed, userReviver) => {
   const rootHolder = { "": parsed };
   const stack = [{ parent: rootHolder, key: "", visited: false }];
@@ -19978,9 +19977,14 @@ var applyReviverIteratively = (parsed, userReviver) => {
       value = applyUserReviver(userReviver, parent, key, value);
       const isDeleted = value === undefined;
       if (isDeleted) {
-        delete parent[key];
+        Reflect.deleteProperty(parent, key);
       } else {
-        parent[key] = value;
+        Reflect.defineProperty(parent, key, {
+          value,
+          writable: true,
+          enumerable: true,
+          configurable: true
+        });
       }
       stack.pop();
     }
@@ -19988,11 +19992,16 @@ var applyReviverIteratively = (parsed, userReviver) => {
   return rootHolder[""];
 };
 var serializeBigInts = (text) => {
-  return text.replace(stringsOrLargeNumbers, (match, digits, fractional, exponential) => {
+  return text.replace(stringsOrLargeNumbers, (match, digits, fractional, exponential, offset) => {
     const isString = match[0] === '"';
     const isNoise = isString && noiseValueWithQuotes.test(match);
-    if (isNoise)
-      return match.substring(0, match.length - 1) + 'n"';
+    if (isNoise) {
+      const afterMatch = offset + match.length;
+      const isPropertyName = isFollowedByColon(text, afterMatch);
+      if (isPropertyName)
+        return match;
+      return match.slice(0, -1) + 'n"';
+    }
     const hasFractionalOrExponential = fractional || exponential;
     const isLessThanMaxSafeInt = digits && (digits.length < MAX_DIGITS || digits.length === MAX_DIGITS && digits <= MAX_INT);
     const isStandardValue = isString || hasFractionalOrExponential || isLessThanMaxSafeInt;
@@ -20001,18 +20010,34 @@ var serializeBigInts = (text) => {
     return '"' + match + 'n"';
   });
 };
+var createGuardedReviver = (reviver, onError) => {
+  if (typeof reviver !== "function")
+    return reviver;
+  return function(...args) {
+    try {
+      return Reflect.apply(reviver, this, args);
+    } catch (error) {
+      onError();
+      throw error;
+    }
+  };
+};
 var JSONParse = (text, reviver) => {
   if (typeof text !== "string" || !text)
     return originalParse(text, reviver);
+  let reviverFailed = false;
+  const guardedReviver = createGuardedReviver(reviver, () => {
+    reviverFailed = true;
+  });
   try {
     if (isContextSourceSupported())
-      return JSONParseV2(text, reviver);
+      return JSONParseV2(text, guardedReviver);
     const serializedData = serializeBigInts(text);
     return originalParse(serializedData, function(key, value, context) {
-      return convertMarkedBigIntsReviver.call(this, key, value, context, reviver);
+      return convertMarkedBigIntsReviver.call(this, key, value, context, guardedReviver);
     });
   } catch (error) {
-    if (error instanceof RangeError) {
+    if (error instanceof RangeError && !reviverFailed) {
       const serializedData = serializeBigInts(text);
       const parsed = originalParse(serializedData);
       return applyReviverIteratively(parsed, reviver);
@@ -23285,5 +23310,5 @@ export {
   run
 };
 
-//# debugId=B2DAD07A69DAE3F164756E2164756E21
+//# debugId=864A28DA4A243D6664756E2164756E21
 //# sourceMappingURL=index.js.map
