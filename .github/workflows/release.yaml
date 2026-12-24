@@ -37,7 +37,7 @@ permissions:
 
 jobs:
   release:
-    uses: bitwise-media-group/github-workflows/.github/workflows/release.yaml@c80b263c992374085ef31221ccaeddd765bf9445 # v8.5.1
+    uses: bitwise-media-group/github-workflows/.github/workflows/release.yaml@08836487d2ae5f92ae1d635ec0f43d2777577f5b # v9.0.0
     with:
       # move the floating v1 / v1.1 tags consumers of the ff-merge action pin
       vanity-tags: true
